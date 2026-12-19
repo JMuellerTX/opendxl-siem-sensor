@@ -1,0 +1,12 @@
+# Auto-generated navigation for opendxl-siem-sensor (MkDocs / Material for MkDocs)
+nav:
+  - "Overview": 1.Overview.md
+  - "Architecture": 2.Architecture.md
+  - "Workflow": 3.Workflow.md
+  - "Deep Exploration":
+    - "Event Distribution Domain": 4.Deep-Exploration/Event Distribution Domain.md
+    - "Event Ingestion Domain": 4.Deep-Exploration/Event Ingestion Domain.md
+    - "Event Normalization Domain": 4.Deep-Exploration/Event Normalization Domain.md
+    - "Security Detection Domain": 4.Deep-Exploration/Security Detection Domain.md
+    - "System Configuration Domain": 4.Deep-Exploration/System Configuration Domain.md
+  - "Boundary Interfaces": 5.Boundary-Interfaces.md
