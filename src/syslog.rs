@@ -99,11 +99,14 @@ pub async fn start_syslog_sender(config: &DxlConfig) -> Option<mpsc::Sender<Stri
                             Ok(Err(e)) => {
                                 error!("Failed to send syslog over TCP: {}", e);
                                 stream_opt = None;
-                                // Retry connecting in next iteration
+                                tokio::time::sleep(Duration::from_secs(5)).await;
+                                break;
                             }
                             Err(_) => {
                                 error!("Timed out sending syslog over TCP to {}", addr);
                                 stream_opt = None;
+                                tokio::time::sleep(Duration::from_secs(5)).await;
+                                break;
                             }
                         }
                     }

@@ -8,7 +8,18 @@ fn normalize_thumbprint(thumb: &str) -> String {
 }
 
 fn normalize_identity(id: &str) -> String {
-    let head = id.trim().split(':').next().unwrap_or("");
+    let trimmed = id.trim();
+    // Preserve colon-separated SHA-1 thumbprints (40 hex chars when ':' is removed),
+    // while still stripping trailing ':instance-guid' suffixes from 'thumbprint:instance'
+    // or '{guid}:instance' values.
+    let no_colons = trimmed
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .replace(':', "");
+    if no_colons.len() == 40 && no_colons.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return no_colons.to_ascii_lowercase();
+    }
+    let head = trimmed.split(':').next().unwrap_or("");
     head.trim_start_matches('{')
         .trim_end_matches('}')
         .replace(':', "")
@@ -16,7 +27,12 @@ fn normalize_identity(id: &str) -> String {
 }
 
 pub fn is_hex_thumbprint(id: &str) -> bool {
-    let head = id.trim().split(':').next().unwrap_or("");
+    let trimmed = id.trim();
+    let no_colons = trimmed.replace(':', "");
+    if no_colons.len() == 40 && no_colons.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
+    let head = trimmed.split(':').next().unwrap_or("");
     head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -546,6 +562,16 @@ impl DetectionEngine {
                 }
             }
         }
+        // Evict reported services that expired more than 24 hours ago so
+        // ephemeral service GUIDs cannot grow the map without bound.
+        let grace_secs = self.grace_period_mins as i64 * 60;
+        self.services.retain(|_, state| {
+            if !state.reported {
+                return true;
+            }
+            let expiry = state.registration_time_secs + (state.ttl_mins as i64 * 60) + grace_secs;
+            now_secs <= expiry + 86_400
+        });
         alerts
     }
 
@@ -766,6 +792,57 @@ mod tests {
         } else {
             panic!("Expected DetectionFinding");
         }
+    }
+
+    #[test]
+    fn test_colon_separated_thumbprint_identity_handling() {
+        let thumb_a = "5A:75:2E:D6:A2:4F:6D:2D:D7:76:34:B0:C6:8D:D7:29:B4:8D:46:13";
+        let thumb_a_hex = "5a752ed6a24f6d2dd77634b0c68dd729b48d4613";
+        let thumb_b = "5A:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:01";
+
+        assert!(is_hex_thumbprint(thumb_a));
+        assert!(is_hex_thumbprint(&format!("{thumb_a_hex}:instance-guid")));
+        assert_eq!(normalize_identity(thumb_a), thumb_a_hex);
+        assert_ne!(normalize_identity(thumb_a), normalize_identity(thumb_b));
+
+        let mut engine = DetectionEngine::new(&test_config());
+        let payload = json!({
+            "clientGuid": thumb_a
+        });
+        let spoof_alerts =
+            engine.process_event("/mcafee/event/tie/file/reputation", &payload, thumb_b);
+        assert!(
+            spoof_alerts.iter().any(|ev| matches!(
+                ev,
+                OcsfEvent::DetectionFinding(df) if df.finding_info.title == "Payload Identity Spoofing"
+            )),
+            "two distinct colon-separated thumbprints must not collide"
+        );
+    }
+
+    #[test]
+    fn test_reported_expired_service_is_evicted_after_retention() {
+        let mut engine = DetectionEngine::new(&test_config());
+        let reg_time = 1_000_000i64;
+        let payload = json!({
+            "serviceGuid": "old-svc",
+            "serviceType": "/test/old",
+            "ttlMins": 10,
+            "registrationTime": reg_time
+        });
+        engine.process_event(
+            "/mcafee/event/dxl/svcregistry/register",
+            &payload,
+            "{broker-guid}",
+        );
+        let expiry = reg_time + (10 + 5) * 60;
+        let alerts = engine.poll_timeouts_at(expiry + 1);
+        assert_eq!(alerts.len(), 1);
+        assert!(engine.services.contains_key("old-svc"));
+
+        let alerts_after = engine.poll_timeouts_at(expiry + 86_401);
+        assert!(alerts_after.is_empty());
+        assert!(!engine.services.contains_key("old-svc"));
     }
 
     #[test]
